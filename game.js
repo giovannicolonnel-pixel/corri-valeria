@@ -778,7 +778,15 @@ function mkPower(kind, lane, z, y = 1) {
 }
 
 // ---------------- patterns ----------------
+function spawnEasy(z) {
+  const L = shuffle([-1, 0, 1]), d = S.dist, wall = l => pick([() => mkBarrier(l, z), () => mkApe(l, z), () => mkBus(l, z, false)])();
+  if (S.firstChunks-- > 0 || Math.random() < (d < 150 ? .75 : .3)) { const l = Math.random() < .6 ? S.lastFree ?? L[0] : L[0]; wall(l); const f = pick([-1, 0, 1].filter(x => x !== l)); S.lastFree = f; grapeLine(f, z + 3, 6); }
+  else { wall(L[0]); wall(L[1]); S.lastFree = L[2]; grapeLine(L[2], z + 3, 7); }
+  const r = Math.random(), k = r < .1 ? 'caffe' : r < .2 ? 'focaccia' : r < .27 && d > 120 ? 'aquilone' : r < .35 && d > 80 ? 'x2' : '';
+  if (k) mkPower(k, S.lastFree, z - 6);
+}
 function spawnChunk(z) {
+  if (easy) return spawnEasy(z);
   const d = S.dist, L = shuffle([-1, 0, 1]);
   const opts = ['single', 'single', 'pair'];
   if (d > 40) opts.push('busRamp', 'pair', 'apes');
@@ -882,7 +890,12 @@ const MT = {
   games: { t: n => `Gioca ${n} partite`, n: l => 2 + (l >> 1) }
 };
 const reward = () => 25 + save.level * 15;
-function newMissions() { save.mis = shuffle(Object.keys(MT)).slice(0, 3).map(k => ({ k, n: MT[k].n(save.level), p: 0, c0: S && S.cnt ? S.cnt[k] || 0 : 0, done: false })); }
+const NEED_BODY = ['jumps', 'rolls', 'roof'];
+const freshMis = k => ({ k, n: MT[k].n(save.level), p: 0, c0: S && S.cnt ? S.cnt[k] || 0 : 0, done: false });
+function newMissions() { save.mis = shuffle(Object.keys(MT)).filter(k => !easy || !NEED_BODY.includes(k)).slice(0, 3).map(freshMis); }
+function easyMissions() { // swap the ones that cannot be done with side steps alone
+  save.mis = save.mis.map(m => { if (m.done || !NEED_BODY.includes(m.k)) return m; const f = freshMis(pick(Object.keys(MT).filter(k => !NEED_BODY.includes(k) && !save.mis.some(x => x.k === k)))); f.c0 = 0; m.k = f.k; return f; }); persist();
+}
 function misValue(m) { const c = (S.cnt[m.k] || 0) - (m.c0 || 0); return MT[m.k].run ? Math.max(m.p, c) : m.p + c; }
 function misCheck() {
   for (const m of save.mis) if (!m.done && misValue(m) >= m.n) { m.done = true; m.p = m.n; save.wallet += reward(); toast(`Missione completata! +${reward()} uva`, 1800); sfx('power'); persist(); }
@@ -892,7 +905,7 @@ function misCheck() {
 // ---------------- state ----------------
 let best = 0, soundOn = true;
 try { best = +localStorage.getItem('zv-best') || 0; soundOn = localStorage.getItem('zv-sound') !== '0'; } catch (e) {}
-let S, mode = 'menu', playBody = false;
+let S, mode = 'menu', playBody = false, easy = false; // easy: body mode with side steps only, never a jump or a slide
 function reset(z0 = 0, rebuild = true) {
   for (const o of objs) world.remove(o.mesh); objs = []; grapes = []; parts.length = 0;
   if (rebuild) { clearDecor(); fillDecor(z0 - 140); }
@@ -929,10 +942,11 @@ function solidAt(lane, z, y) { // something you cannot be inside at height y
 // ---------------- guided first run: time waits until the right gesture is made ----------------
 const TOUCH = matchMedia('(pointer:coarse)').matches || navigator.maxTouchPoints > 0;
 const TUT = [{ a: 'LR', dz: 34, at: 6, t: 'Cambia corsia', k: 'Freccia ← o →', s: 'Scorri a destra o a sinistra', b: 'Fai un passo di lato' }, { a: 'U', dz: 64, at: 3.7, t: 'Salta!', k: 'Freccia ↑', s: 'Scorri verso l\'alto', b: 'Fai un salto vero' }, { a: 'D', dz: 94, at: 3.2, t: 'Scivola!', k: 'Freccia ↓', s: 'Scorri verso il basso', b: 'Piega le gambe e abbassati' }];
-let tutDone = false;
+let tutDone = false, tutEasy = false;
 function setupTut() {
-  S.tut = { i: 0, z0: S.z, ok: '', card: -1, run: false };
+  S.tut = { i: 0, n: easy ? 1 : TUT.length, z0: S.z, ok: '', card: -1, run: false };
   mkApe(0, S.z - 34); for (const l of [-1, 1]) grapeLine(l, S.z - 32, 4);
+  if (easy) { S.nextChunk = S.z - 64; return; }
   for (const l of [-1, 0, 1]) { mkBarrier(l, S.z - 64); grapeArc(l, S.z - 64); mkBanner(l, S.z - 94); grapeLine(l, S.z - 98, 3); }
   S.nextChunk = S.z - 122;
 }
@@ -941,15 +955,16 @@ function coach(i) {
   const el = $('coach'); if (S.tut) S.tut.card = i; el.classList.toggle('on', i >= 0); if (i < 0) return;
   el.dataset.g = TUT[i].a; $('coachT').textContent = TUT[i].t; $('coachS').textContent = playBody ? TUT[i].b : TOUCH ? TUT[i].s : TUT[i].k;
 }
+function tutEnd() { S.tut = null; if (easy) tutEasy = true; else tutDone = true; toast('Ora corri!', 1400); S.smartHint = 5; updScoot(); }
 function tutor(dt) {
   const u = S.tut, st = TUT[u.i], d = S.z - (u.z0 - st.dz);
-  if (st.a === 'LR' && S.lane !== 0 && !u.ok) { coach(-1); u.i++; return dt; } // already knows how
+  if (st.a === 'LR' && S.lane !== 0 && !u.ok) { coach(-1); if (++u.i === u.n) tutEnd(); return dt; } // already knows how
   if (d > 12) return dt;
   if (u.card !== u.i) coach(u.i);
   const at = st.a === 'LR' ? st.at : st.at * Math.max(.6, S.speed / 11);
   if (u.ok && d <= at + (st.a === 'LR' ? 6 : 0)) {
     u.run = true; act(u.ok); u.run = false; u.ok = ''; coach(-1); u.i++;
-    if (u.i === TUT.length) { S.tut = null; tutDone = true; toast('Ora corri!', 1400); S.smartHint = 5; updScoot(); }
+    if (u.i === u.n) tutEnd();
     return dt;
   }
   return d <= at ? 0 : dt * Math.max(.15, Math.min(1, (d - at) / 6));
@@ -990,11 +1005,13 @@ function bodyUi() {
 }
 const BODY_TIP = 'Appoggia il dispositivo in piedi, all\'altezza del petto, e mettiti a circa due metri.';
 const PLAY_SITE = document.documentElement.dataset.body; // on claude.ai the camera is often blocked, so there the button leads to the site version
-async function openBody() {
+function bodyTexts() { $('bodyH').textContent = easy ? 'Solo passi' : 'Gioca col corpo'; $('tryU').hidden = $('tryD').hidden = easy; $('bodyS').textContent = BODY_TIP + (easy ? ' Qui basta spostarsi a destra e a sinistra: niente salti.' : ''); }
+async function openBody(simple = easy) {
   if (PLAY_SITE) return;
+  easy = Body.easy = simple;
   Body.small = false; audioInit(); show('bodyScr'); $('hud').hidden = true; $('camBig').append($('camView')); $('wrap').classList.add('wide');
   for (const i of ['tryL', 'tryU', 'tryD']) $(i).classList.remove('ok');
-  $('bodyRetry').hidden = true; $('bodyRetry').textContent = 'Riprova'; $('bodyGo').hidden = false; $('bodyS').textContent = BODY_TIP; $('bodyTv').textContent = wide ? 'Vuoi vederti in TV? Duplica lo schermo sulla TV e gioca guardando quella.' : 'Per la TV: duplica lo schermo e gira il dispositivo in orizzontale, così riempie tutto.'; $('bodyT').textContent = 'Accendo la fotocamera…';
+  $('bodyRetry').hidden = true; $('bodyRetry').textContent = 'Riprova'; $('bodyGo').hidden = false; bodyTexts(); $('bodyTv').textContent = wide ? 'Vuoi vederti in TV? Duplica lo schermo sulla TV e gioca guardando quella.' : 'Per la TV: duplica lo schermo e gira il dispositivo in orizzontale, così riempie tutto.'; $('bodyT').textContent = 'Accendo la fotocamera…';
   if (Body.on) { Body.recalibrate(); return; }
   try { await Body.start(); $('camSwap').hidden = !(Body.cams > 1); }
   catch (e) {
@@ -1005,8 +1022,8 @@ async function openBody() {
     $('bodyRetry').hidden = false; $('bodyGo').hidden = true;
   }
 }
-function closeBody() { Body.stop(); playBody = false; $('wrap').classList.remove('wide', 'cam'); $('camBox').hidden = true; toMenu(); }
-function startBody() { if (Body.phase !== 'live') return; playBody = true; $('camBox').hidden = false; $('camBox').prepend($('camView')); $('wrap').classList.add('wide', 'cam'); Body.small = true; if (quality === 2) { renderer.setPixelRatio(Math.min(1.25, window.devicePixelRatio || 1)); resize(); } start(); keepAwake(); }
+function closeBody() { Body.stop(); playBody = easy = Body.easy = false; $('wrap').classList.remove('wide', 'cam'); $('camBox').hidden = true; toMenu(); }
+function startBody() { if (Body.phase !== 'live') return; playBody = true; if (easy) easyMissions(); $('camBox').hidden = false; $('camBox').prepend($('camView')); $('wrap').classList.add('wide', 'cam'); Body.small = true; if (quality === 2) { renderer.setPixelRatio(Math.min(1.25, window.devicePixelRatio || 1)); resize(); } start(); keepAwake(); }
 let wake; async function keepAwake() { try { wake = await navigator.wakeLock.request('screen'); } catch (e) {} }
 Body.video = $('camVid'); Body.view = $('camView');
 Body.context = () => mode + SCREENS.find(s => !$(s).hidden);
@@ -1086,9 +1103,9 @@ function start() {
   const th0 = Math.atan2(camera.position.x - S.x, camera.position.z - S.z);
   coach(-1); reset(MENU_Z, mode !== 'menu'); S.intro = 1; S.th0 = mode === 'menu' ? th0 : Math.PI - .5; mode = 'play'; step = 0; musicT = 0; S.cnt.games = 1;
   show(null); $('hud').hidden = false; $('power').innerHTML = '';
-  S.kiteOffer = save.kites ? 5 : 0; $('kiteN').textContent = save.kites; $('kiteBtn').hidden = !save.kites || !tutDone;
+  S.kiteOffer = save.kites ? 5 : 0; $('kiteN').textContent = save.kites; $('kiteBtn').hidden = !save.kites || !(tutDone || easy && tutEasy);
   updScoot();
-  if (tutDone) toast('Scappa dal gabbiano!', 1600); else setupTut();
+  if (tutDone || easy && tutEasy) toast('Scappa dal gabbiano!', 1600); else setupTut();
   updScoot(); sfx('gull');
 }
 function updScoot() { const b = $('scootBtn'); b.hidden = !(mode === 'play' && save.scooters > 0 && S.scoot <= 0 && !S.tut); $('scootN').textContent = save.scooters; }
@@ -1239,13 +1256,17 @@ function renderMissions() {
 }
 $('shopList').onclick = e => { const b = e.target.closest('[data-buy]'); if (b) buy(b.dataset.buy); };
 for (const b of document.querySelectorAll('#seg button')) b.onclick = () => { shopTab = b.dataset.tab; renderShop(); sfx('swish'); };
-$('play').onclick = () => { playBody = false; start(); }; $('again').onclick = start;
-if (PLAY_SITE) { $('playBody').href = PLAY_SITE; $('playBody').target = '_blank'; $('playBody').rel = 'noopener'; } else { $('playBody').onclick = e => { e.preventDefault(); openBody(); }; }
-if (!PLAY_SITE && location.hash === '#corpo') { // arriving from the QR game: one tap switches everything on, sound included
-  show('bodyScr'); $('camBig').append($('camView')); $('wrap').classList.add('wide'); $('bodyT').textContent = 'Pronto a muoverti?'; $('bodyS').textContent = BODY_TIP; $('bodyGo').hidden = true; $('bodyRetry').hidden = false; $('bodyRetry').textContent = 'Accendi la fotocamera';
+$('play').onclick = () => { playBody = easy = false; start(); }; $('again').onclick = start;
+for (const [id, simple] of [['playBody', false], ['playEasy', true]]) {
+  if (PLAY_SITE) { $(id).href = PLAY_SITE.replace('#corpo', simple ? '#facile' : '#corpo'); $(id).target = '_blank'; $(id).rel = 'noopener'; }
+  else $(id).onclick = e => { e.preventDefault(); openBody(simple); };
+}
+if (!PLAY_SITE && (location.hash === '#corpo' || location.hash === '#facile')) { // arriving from the QR game: one tap switches everything on, sound included
+  easy = Body.easy = location.hash === '#facile';
+  show('bodyScr'); $('camBig').append($('camView')); $('wrap').classList.add('wide'); $('bodyT').textContent = 'Pronto a muoverti?'; bodyTexts(); $('bodyGo').hidden = true; $('bodyRetry').hidden = false; $('bodyRetry').textContent = 'Accendi la fotocamera';
 }
 const FS = document.documentElement; $('fullBtn').hidden = !(FS.requestFullscreen && document.fullscreenEnabled);
-$('fullBtn').onclick = () => { document.fullscreenElement ? document.exitFullscreen() : FS.requestFullscreen().catch(() => {}); }; $('bodyGo').onclick = startBody; $('bodyRetry').onclick = openBody; $('bodyBack').onclick = closeBody;
+$('fullBtn').onclick = () => { document.fullscreenElement ? document.exitFullscreen() : FS.requestFullscreen().catch(() => {}); }; $('bodyGo').onclick = startBody; $('bodyRetry').onclick = () => openBody(); $('bodyBack').onclick = closeBody;
 $('camSwap').onclick = () => Body.nextCamera().catch(() => toast('Questa fotocamera non risponde'));
 $('pause').onclick = togglePause; $('resume').onclick = togglePause;
 $('menu').onclick = $('quit').onclick = () => playBody ? closeBody() : toMenu();
@@ -1272,7 +1293,7 @@ function update(dt, t) {
   if (!$('shop').hidden) { S.phase += dt * 2; paintFace('happy'); }
   if (!S.tut) S.runT = (S.runT || 0) + dt;
   { // starts at a walk-like pace and builds up little by little; gentler still when playing with the body
-    const [v0, dv, tau] = playBody ? [5.5, 9.5, 170] : [7.5, 19.5, 140];
+    const [v0, dv, tau] = playBody ? (easy ? [5.5, 7, 190] : [5.5, 9.5, 170]) : [7.5, 19.5, 140];
     S.speed = v0 + dv * (1 - Math.exp(-(S.runT || 0) / tau)) + (S.scoot > 0 ? 2 : 0);
   }
   const dz = S.speed * dt;

@@ -7,7 +7,7 @@ const Body = (() => {
   const BONES = [[5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16]];
   const OK = .3, NEAR = { lane: .62, back: .36, jump: .2, duck: .36 };
   const B = {
-    on: false, phase: 'off', lane: 0, duck: false, seen: false, hint: '', progress: 0, label: '', fps: 0,
+    on: false, easy: false, phase: 'off', lane: 0, duck: false, seen: false, hint: '', progress: 0, label: '', fps: 0,
     video: null, view: null, onJump() {}, onDuck() {}, onHand() {}, onBoth() {}, onLost() {}, onPhase() {}, context: () => '',
   };
   let model, stream, running = 0, facing = 'user', camIds = [], camI = -1, loading;
@@ -104,7 +104,7 @@ const Body = (() => {
     lowN = 0; lastSeen = now; lostSent = false; B.seen = true;
     const sh = mid(5, 6), hips = k[11].s > OK && k[12].s > OK, hp = hips ? mid(11, 12) : null, wide = Math.abs(k[5].x - k[6].x);
     const torso = hips ? Math.max(hp.y - sh.y, wide * .9) : (base ? base.t : wide * 1.5);
-    const bx = hips ? (sh.x + hp.x) / 2 : sh.x;
+    const bx = hips && !B.easy ? (sh.x + hp.x) / 2 : sh.x;
     { // follow the player with the square that the model looks at
       const full = Math.max(W, H), t = (base ? base.t : torso) * H, s = Math.max(full * .3, Math.min(full, t * 5.6)), y = (sh.y + torso * .9) * H, x = W - sh.x * H;
       if (!crop) crop = { x, y, s }; else { const a = Math.min(1, dt * 12); crop.x += (x - crop.x) * a; crop.y += (y - crop.y) * a; crop.s += (s - crop.s) * a * .5; }
@@ -116,6 +116,7 @@ const Body = (() => {
     const L = B.reach, back = L * .6;
     if (B.lane === 0) { if (sm > L) B.lane = 1; else if (sm < -L) B.lane = -1; }
     else if (B.lane * sm < back) B.lane = B.lane * sm < -L ? -B.lane : 0;
+    if (B.easy) { hands(k, dt); if (now > sayT) B.label = ['Sinistra', 'Centro', 'Destra'][B.lane + 1]; B.moved = { lane: B.lane }; return; }
     // up and down
     const rise = (base.y - sh.y) / base.t, hrise = hips ? (base.h - hp.y) / base.t : rise * .8, v = prevY === null ? 0 : (prevY - sh.y) / base.t / dt; prevY = sh.y; B.rise = rise;
     if (upArmed && ((rise > NEAR.jump && hrise > NEAR.jump * .6) || (rise > .11 && hrise > .07 && v > 1.3)) && now - jumpAt > 450) {
@@ -129,30 +130,33 @@ const Body = (() => {
     offT = Math.abs(rise) > .15 ? offT + dt : 0;
     const a = Math.abs(rise) < .12 ? dt * .5 : offT > 3 ? dt * 3 : 0;
     if (a) { base.y += (sh.y - base.y) * a; if (hips) { base.h += (hp.y - base.h) * a; base.t += (torso - base.t) * a * (Math.abs(rise) < .12 ? 1 : 0); } }
-    // hands up
+    hands(k, dt);
+    B.moved = { lane: B.lane, rise };
+    if (now > sayT) B.label = B.duck ? 'Giù' : ['Sinistra', 'Centro', 'Destra'][B.lane + 1];
+  };
+  function hands(k, dt) { // one hand up: the main button; both: the Smart
     const up = [9, 10].map(i => k[i].s > OK && k[i].y < k[0].y - .1 * base.t), n = up[0] + up[1];
     if (!n) { handArmed = true; handT = bothT = 0; } else if (handArmed) {
       handT += dt; bothT = n === 2 ? bothT + dt : 0;
       if (bothT > .5) { handArmed = false; B.onBoth(); } else if (handT > .8 && n === 1) { handArmed = false; B.onHand(); }
     }
     B.hand = handArmed ? Math.min(1, handT / .8) : 0;
-    B.moved = { lane: B.lane, rise };
-    if (now > sayT) B.label = B.duck ? 'Giù' : ['Sinistra', 'Centro', 'Destra'][B.lane + 1];
-  };
+  }
   let sayT = 0; const say = (t, now) => { B.label = t; sayT = now + 500; };
   function calibrate(sh, hp, t, x, k, now) {
-    const w = W / H, bad =
+    const w = W / H, side = Math.abs(x - w / 2) > w * .2 ? (x > w / 2 ? 'Spostati un po\' a sinistra' : 'Spostati un po\' a destra') : '', bad =
+      B.easy && t > .55 ? 'Fai un passo indietro' : B.easy && t >= .09 ? side :
       !hp ? 'Fai un passo indietro: devo vederti fino ai fianchi' :
       t > .36 || k[0].y - t * .55 < 0 ? 'Fai un passo indietro' :
       t < .09 ? 'Avvicinati un po\'' :
-      Math.abs(x - w / 2) > w * .2 ? (x > w / 2 ? 'Spostati un po\' a sinistra' : 'Spostati un po\' a destra') : '';
+      side;
     if (bad) { B.hint = bad; still = null; B.progress = 0; return; }
     if (!still || Math.hypot(x - still.x, sh.y - still.y) > t * .14) still = { x, y: sh.y, t0: now, n: 0, sx: 0, sy: 0, sh: 0, st: 0 };
-    still.n++; still.sx += x; still.sy += sh.y; still.sh += hp.y; still.st += t;
+    still.n++; still.sx += x; still.sy += sh.y; still.sh += hp ? hp.y : sh.y + t; still.st += t;
     B.hint = 'Perfetto, resta fermo'; B.progress = Math.min(1, (now - still.t0) / 1400);
     if (B.progress >= 1 && still.n > 4) {
       const n = still.n; base = { x: still.sx / n, y: still.sy / n, h: still.sh / n, t: still.st / n }; sm = null; prevY = null; B.duck = false; B.lane = 0;
-      const room = Math.min(base.x, w - base.x) / base.t - .45; B.reach = Math.max(.34, Math.min(NEAR.lane, room * .7)); // a narrow picture needs shorter steps
+      const room = Math.min(base.x, w - base.x) / base.t - .45; B.reach = Math.max(.34, Math.min(B.easy ? .5 : NEAR.lane, room * .7)); // a narrow picture needs shorter steps
       setPhase('live');
     }
   }
@@ -170,7 +174,7 @@ const Body = (() => {
       c.strokeStyle = 'rgba(255,255,255,.75)'; c.lineWidth = 3 * u; c.setLineDash([12 * u, 12 * u]);
       for (const x of [e[1], e[2]]) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke(); }
       const line = (y, col) => { c.strokeStyle = col; c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); };
-      line((base.y - NEAR.jump * base.t) * h, 'rgba(48,209,88,.9)'); line((base.y + NEAR.duck * base.t) * h, 'rgba(100,190,255,.95)'); c.setLineDash([]);
+      if (!B.easy) { line((base.y - NEAR.jump * base.t) * h, 'rgba(48,209,88,.9)'); line((base.y + NEAR.duck * base.t) * h, 'rgba(100,190,255,.95)'); } c.setLineDash([]);
     }
     if (!kp || !B.seen) return;
     const col = B.duck ? '#64beff' : !upArmed ? '#30d158' : '#ffb340', P = i => [kp[i].x * h, kp[i].y * h];
